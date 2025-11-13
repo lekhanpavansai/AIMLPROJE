@@ -9,6 +9,18 @@ try:  # pragma: no cover - optional dependency guard
 except ImportError:  # pragma: no cover
     whisper = None  # type: ignore[assignment]
 
+try:  # pragma: no cover - optional dependency guard
+    import numpy as np
+    import soundfile as sf
+except ImportError:  # pragma: no cover
+    np = None  # type: ignore[assignment]
+    sf = None  # type: ignore[assignment]
+
+try:  # pragma: no cover - optional dependency guard
+    import librosa
+except ImportError:  # pragma: no cover
+    librosa = None  # type: ignore[assignment]
+
 from unified_pipeline.core_types import SpeechSegment, TranscriptSegment
 from unified_pipeline.utils.logging import get_logger
 
@@ -119,13 +131,74 @@ class ASRPipeline:
         return "[transcription pending]", segment.confidence
 
     async def _transcribe_whisper(self, segment: SpeechSegment) -> tuple[str, float]:
-        audio = segment.embedding if isinstance(segment.embedding, str) else None
-        if audio:
-            audio_path = audio
-        else:
-            audio_path = None
+        """Transcribe a speech segment using Whisper."""
+        if self._model is None:
+            return "[transcription pending]", segment.confidence
 
-        log.warning("asr.whisper.fallback_stub", reason="no_audio_path_provided")
-        return "[whisper transcription pending]", segment.confidence
+        # Get audio path from segment metadata
+        audio_path = segment.metadata.get("audio_path")
+        if not audio_path:
+            log.warning("asr.whisper.no_audio_path", reason="audio_path_not_in_metadata")
+            return "[transcription pending]", segment.confidence
+
+        audio_path = Path(audio_path)
+        if not audio_path.exists():
+            log.warning("asr.whisper.audio_not_found", path=str(audio_path))
+            return "[transcription pending]", segment.confidence
+
+        try:
+            # Load audio file
+            if sf is None:
+                log.warning("asr.whisper.soundfile_unavailable", reason="soundfile_not_installed")
+                return "[transcription pending]", segment.confidence
+
+            samples, sample_rate = sf.read(audio_path)
+            
+            # Convert to mono if stereo
+            if samples.ndim > 1:
+                samples = np.mean(samples, axis=1)
+            
+            # Extract segment based on timestamps
+            start_sample = int(segment.start_s * sample_rate)
+            end_sample = int(segment.end_s * sample_rate)
+            segment_audio = samples[start_sample:end_sample]
+            
+            # Resample to 16kHz if needed (Whisper expects 16kHz)
+            if sample_rate != 16000:
+                if librosa is None:
+                    log.warning("asr.whisper.librosa_unavailable", reason="librosa_not_installed")
+                    return "[transcription pending]", segment.confidence
+                segment_audio = librosa.resample(segment_audio, orig_sr=sample_rate, target_sr=16000)
+            
+            # Transcribe with Whisper
+            result = self._model.transcribe(
+                segment_audio,
+                language=self.config.language,
+                task="transcribe",
+                fp16=False if self.config.device == "cpu" else True,
+            )
+            
+            text = result.get("text", "").strip()
+            # Get average log probability as confidence
+            segments = result.get("segments", [])
+            if segments:
+                avg_logprob = sum(s.get("avg_logprob", -1.0) for s in segments) / len(segments)
+                confidence = max(0.0, min(1.0, (avg_logprob + 1.0) / 2.0))  # Normalize to 0-1
+            else:
+                confidence = segment.confidence
+            
+            log.info(
+                "asr.whisper.transcribed",
+                segment_start=segment.start_s,
+                segment_end=segment.end_s,
+                text_length=len(text),
+                confidence=confidence,
+            )
+            
+            return text, confidence
+            
+        except Exception as exc:
+            log.exception("asr.whisper.transcription_failed", error=str(exc))
+            return "[transcription failed]", segment.confidence
 
 

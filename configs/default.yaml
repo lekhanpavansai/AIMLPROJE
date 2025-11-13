@@ -45,9 +45,9 @@ diarization:
 
 asr:
   backend: "whisper"
-  model_path: "models/whisper/large-v3"
-  device: "cuda"
-  language: null
+  model_path: "base"  # Start with small model (faster), options: tiny, base, small, medium, large-v2, large-v3
+  device: "cpu"  # Use "cuda" if you have GPU
+  language: null  # auto-detect, or specify like "en", "hi", etc.
 
 punctuation:
   model_path: "models/ct_transformer/punctuation.pt"

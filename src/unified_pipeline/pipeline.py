@@ -129,6 +129,11 @@ class UnifiedPipeline:
         if not diarized_segments:
             diarized_segments = self._fallback_segments(selection, selection.target_stem or mixture)
 
+        # Store audio path in segment metadata for ASR
+        for segment in diarized_segments:
+            segment.metadata["audio_path"] = str(mixture_path)
+            segment.metadata["sample_rate"] = mixture.sample_rate
+
         transcripts = await self.asr.transcribe(diarized_segments)
 
         output_dir.mkdir(parents=True, exist_ok=True)
